@@ -6,8 +6,9 @@ import base64
 import json
 
 MON_FRONT_Y = 26.0  # monitor front face y (from lightbar.py)
-HINGE_Y, HINGE_Z = 32.0, 14.0
+HINGE_Y, HINGE_Z = 36.0, 14.0
 ARM_FACE = 8.0
+YOKE_CR, YOKE_CY, YOKE_RR = 67.5, 3.5, 3.5
 
 
 def b64(path):
@@ -17,6 +18,8 @@ def b64(path):
 
 fixed_b64 = b64("output/lightbar_fixed.stl")
 arm_b64 = b64("output/arm.stl")
+axle_b64 = b64("output/axle.stl")
+yoke_b64 = b64("output/yoke.stl")
 lights_b64 = b64("output/lights.stl")
 
 html = """<!DOCTYPE html>
@@ -58,12 +61,14 @@ html = """<!DOCTYPE html>
 <div class="panel">
   <h1>Monitor Light Bar</h1>
   <p>BenQ Halo 2&ndash;style bar (no backlight) holding two MCGOR 10&Prime;
-     magnetic lights in a 20&deg; forward-tilted channel. A flat rear arm
-     articulates on a filament-pin hinge and rests on the monitor's back
-     edge &mdash; one print fits monitors ~10&ndash;60&nbsp;mm thick.</p>
+     magnetic lights in a 20&deg; forward-tilted channel. Two articulated
+     arms share the rear hinge: a thumbscrew-locking arm that clamps the
+     monitor rigid, and a weighted counterweight yoke whose ballast-filled
+     crossbar gravity-presses against the back panel. Fits ~10&ndash;60&nbsp;mm
+     monitors.</p>
   <div class="thick">
-    Monitor thickness: <b id="tVal">24</b> mm
-    <input id="tRange" type="range" min="10" max="60" step="0.5" value="24">
+    Monitor thickness: <b id="tVal">25</b> mm
+    <input id="tRange" type="range" min="10" max="60" step="0.5" value="25">
   </div>
   <div class="btns">
     <button id="bMon" class="on">Monitor</button>
@@ -88,9 +93,12 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 
 const FIXED_B64 = "__FIXED_B64__";
 const ARM_B64 = "__ARM_B64__";
+const AXLE_B64 = "__AXLE_B64__";
+const YOKE_B64 = "__YOKE_B64__";
 const LIGHTS_B64 = "__LIGHTS_B64__";
 const MON_FRONT_Y = __MON_FRONT_Y__;
 const HINGE_Y = __HINGE_Y__, HINGE_Z = __HINGE_Z__, ARM_FACE = __ARM_FACE__;
+const YOKE_CR = __YOKE_CR__, YOKE_CY = __YOKE_CY__, YOKE_RR = __YOKE_RR__;
 
 function b64ToBuf(b64) {
   const s = atob(b64), buf = new ArrayBuffer(s.length), v = new Uint8Array(buf);
@@ -134,6 +142,15 @@ const arm = stlMesh(ARM_B64, new THREE.MeshStandardMaterial({
 arm.position.set(0, HINGE_Y, HINGE_Z);
 scene.add(arm);
 
+const axle = stlMesh(AXLE_B64, new THREE.MeshStandardMaterial({
+  color: 0x4a4e53, metalness: 0.6, roughness: 0.5 }));
+scene.add(axle);
+
+const yoke = stlMesh(YOKE_B64, new THREE.MeshStandardMaterial({
+  color: 0x585d63, metalness: 0.65, roughness: 0.5 }));
+yoke.position.set(0, HINGE_Y, HINGE_Z);
+scene.add(yoke);
+
 const mcgor = stlMesh(LIGHTS_B64, new THREE.MeshStandardMaterial({
   color: 0xf4f1e8, emissive: 0xfff3d6, emissiveIntensity: 0.9,
   metalness: 0.1, roughness: 0.6 }));
@@ -171,12 +188,15 @@ function setThickness(T) {
   body.position.set(0, MON_FRONT_Y + T/2, -MON_H/2);
   post.position.set(0, MON_FRONT_Y + T + 12, -MON_H + 60);
   foot.position.set(0, MON_FRONT_Y + T + 16, -MON_H - 26);
-  // rest the hinged arm's face on the monitor's back top edge
+  // rest the locking arm's face on the monitor's back top edge
   const dy = (MON_FRONT_Y + T) - HINGE_Y;
   const d = Math.hypot(dy, HINGE_Z);
   arm.rotation.x = Math.atan2(dy, HINGE_Z) + Math.asin(ARM_FACE / d);
+  // rest the weighted yoke's rounded crossbar curve on the back panel
+  const r = Math.hypot(YOKE_CR, YOKE_CY);
+  yoke.rotation.x = Math.atan2(YOKE_CY, YOKE_CR) + Math.asin((dy - YOKE_RR) / r);
 }
-setThickness(24);
+setThickness(25);
 document.getElementById('tRange').oninput = e => setThickness(+e.target.value);
 
 // ---- desk
@@ -256,11 +276,16 @@ window.viewer = { camera, controls, scene, setThickness, arm };
 html = (html
         .replace("__FIXED_B64__", fixed_b64)
         .replace("__ARM_B64__", arm_b64)
+        .replace("__AXLE_B64__", axle_b64)
+        .replace("__YOKE_B64__", yoke_b64)
         .replace("__LIGHTS_B64__", lights_b64)
         .replace("__MON_FRONT_Y__", json.dumps(MON_FRONT_Y))
         .replace("__HINGE_Y__", json.dumps(HINGE_Y))
         .replace("__HINGE_Z__", json.dumps(HINGE_Z))
-        .replace("__ARM_FACE__", json.dumps(ARM_FACE)))
+        .replace("__ARM_FACE__", json.dumps(ARM_FACE))
+        .replace("__YOKE_CR__", json.dumps(YOKE_CR))
+        .replace("__YOKE_CY__", json.dumps(YOKE_CY))
+        .replace("__YOKE_RR__", json.dumps(YOKE_RR)))
 
 with open("lightbar_viewer.html", "w") as f:
     f.write(html)
