@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """
 Monitor light bar in the style of the BenQ ScreenBar Halo 2 (no backlight),
-designed to host two MCGOR 10" magnetic under-cabinet lights (254 x 40 x 9.4 mm)
-sitting end-to-end in a recessed, forward-tilted channel.
+designed to host two MCGOR 10" magnetic under-cabinet lights (254 x 40 x 9.4
+mm) sitting end-to-end in a recessed, forward-tilted channel.
+
+Clamp: a fixed front wall + short top shelf, and a minimal ARTICULATING REAR
+ARM -- a flat paddle hinged on a 1.75 mm filament pin. Flip the paddle over
+the monitor's back and gravity rests its face on the back top edge; the
+contact point simply slides along the face as monitor thickness changes, so
+one print fits ~10-60 mm monitors. No teeth, no springs, no hardware.
 
 Coordinate system (assembled model):
   X = along the bar (0 at center)
@@ -13,10 +19,10 @@ The monitor's front face is at y = MON_FRONT_Y, its top surface at z = 0.
 The bar hangs entirely in front of and above the top edge of the screen, so it
 obstructs nothing while in use.
 
-Requires: trimesh, manifold3d, shapely, numpy  (see venv used by generate.sh)
+Requires: trimesh, manifold3d, shapely, numpy
 
 Usage:
-  python3 lightbar.py --monitor-thickness 24
+  python3 lightbar.py --preview-thickness 24
 """
 
 import argparse
@@ -26,7 +32,7 @@ import os
 import numpy as np
 import shapely.geometry as sg
 import trimesh
-from trimesh.transformations import rotation_matrix, translation_matrix
+from trimesh.transformations import rotation_matrix
 
 # ----------------------------------------------------------------------------
 # Parameters (mm)
@@ -45,28 +51,34 @@ CHANNEL_L = 2 * LIGHT_L + 6.0   # 514: both lights end-to-end + clearance
 CHANNEL_W = LIGHT_W + 1.0       # 41
 CHANNEL_DEPTH = 3.0             # recess depth; light protrudes ~6.4mm (LED face clear)
 
-# Clamp (center saddle, Halo-style)
-CLAMP_W = 160.0          # width of the clamp along the bar
-WALL_T = 5.5             # front wall thickness (bar rear -> monitor front)
+# Clamp: front wall + shelf + hinged rear arm
+CLAMP_W = 160.0          # width of the front wall along the bar
 FRONT_GAP = 0.5          # clearance between wall inner face and monitor front
-LIP_DROP = 5.0           # how far the front wall drops below the monitor top edge
+LIP_DROP = 5.0           # front wall drop below the monitor top edge
                          # (keep <= your top bezel height so no pixels are covered)
-BRIDGE_T = 8.0           # top bridge plate thickness
-REAR_ARM_T = 3.4         # rear arm wall thickness
-REAR_GAP = 0.6           # clearance behind monitor back face
-REAR_DROP = 48.0         # how far the rear arm hangs down the back
-PAD_RECESS = 0.8         # felt/EVA pad recess depth on both gripping faces
+MON_FRONT_Y = 26.0       # monitor front face position (fixed by wall geometry)
+PAD_RECESS = 0.8         # felt/EVA pad recess depth on the front lip
+SHELF = dict(y0=24.0, y1=36.0, z=6.0, w=70.0)  # rests on the monitor top
+
+HINGE_Y, HINGE_Z = 32.0, 14.0    # hinge axis position
+LUG_X0, LUG_X1, LUG_R = 24.0, 34.0, 5.5
+PIN_R_LUG = 0.975        # filament pin: grips in the lugs (dia 1.95)
+PIN_R_ARM = 1.175        # ...free in the arm boss (dia 2.35)
+
+ARM_W2 = 22.0            # arm half-width
+ARM_LEN = 62.0           # face length from the hinge axis
+ARM_T = 5.0              # paddle thickness
+ARM_FACE = 8.0           # contact face offset from the hinge axis (= boss radius)
 
 # Print segmentation
 CUT_X = 90.0             # bar is cut at +/- CUT_X -> center piece 180 wide
 TONGUE = dict(len=8.0, w=22.0, h=8.0, clr=0.25)  # glue tongue at each joint
 
-FN = 64  # arc resolution for rounded corners
+FN = 64  # arc resolution
 
 
 def boolean(op, meshes):
-    res = trimesh.boolean.boolean_manifold(meshes, operation=op)
-    return res
+    return trimesh.boolean.boolean_manifold(meshes, operation=op)
 
 
 def union(*m):
@@ -87,8 +99,28 @@ def box(sx, sy, sz, center=(0, 0, 0)):
     return b
 
 
+def extrude_yz(poly, x0, x1):
+    """Extrude a shapely polygon in the (y, z) plane along X from x0 to x1."""
+    m = trimesh.creation.extrude_polygon(poly, height=x1 - x0)
+    M = np.array([
+        [0, 0, 1, x0],
+        [1, 0, 0, 0],
+        [0, 1, 0, 0],
+        [0, 0, 0, 1.0],
+    ])
+    m.apply_transform(M)
+    return m
+
+
+def cylinder_x(r, x0, x1, y, z):
+    c = trimesh.creation.cylinder(radius=r, height=x1 - x0, sections=FN)
+    c.apply_transform(rotation_matrix(math.pi / 2, [0, 1, 0]))
+    c.apply_translation([(x0 + x1) / 2, y, z])
+    return c
+
+
 # ----------------------------------------------------------------------------
-# Bar body
+# Bar body (unchanged from v1)
 # ----------------------------------------------------------------------------
 
 def bar_cross_section():
@@ -102,36 +134,24 @@ def bar_cross_section():
     poly = poly.buffer(-CORNER_R, join_style=2).buffer(
         CORNER_R, join_style=1, quad_segs=FN // 4
     )
-    return poly, (y0, y1, z_top, z_rear_bottom)
+    return poly
 
 
 def facet_frame():
-    """Return (midpoint yz, outward normal yz, along-facet dir yz) of the
-    tilted bottom face."""
+    """Return (midpoint yz, outward normal yz) of the tilted bottom face."""
     t = math.radians(TILT_DEG)
     y0, y1 = -BAR_DEPTH + 22.0, 22.0
     p_front = np.array([y0, 0.0])
     p_rear = np.array([y1, BAR_DEPTH * math.tan(t)])
     mid = (p_front + p_rear) / 2
-    along = np.array([math.cos(t), math.sin(t)])       # front->rear along facet
     outward = np.array([math.sin(t), -math.cos(t)])    # down & forward
-    return mid, outward, along
+    return mid, outward
 
 
 def make_bar():
-    poly, _ = bar_cross_section()
-    m = trimesh.creation.extrude_polygon(poly, height=BAR_LEN)
-    # extrude is along +Z with polygon in XY; remap (px, py, pz) -> (pz, px, py)
-    M = np.array([
-        [0, 0, 1, -BAR_LEN / 2],
-        [1, 0, 0, 0],
-        [0, 1, 0, 0],
-        [0, 0, 0, 1.0],
-    ])
-    m.apply_transform(M)
-
+    m = extrude_yz(bar_cross_section(), -BAR_LEN / 2, BAR_LEN / 2)
     # channel recess on the tilted facet
-    mid, outward, _ = facet_frame()
+    mid, outward = facet_frame()
     cutter = trimesh.creation.box(extents=[CHANNEL_L, CHANNEL_W, 8.0])
     cutter.apply_transform(rotation_matrix(math.radians(TILT_DEG), [1, 0, 0]))
     c = mid + outward * (CHANNEL_DEPTH - 4.0)  # bite CHANNEL_DEPTH into the body
@@ -141,7 +161,7 @@ def make_bar():
 
 def make_lights():
     """Two MCGOR lights snapped into the channel (for visualization)."""
-    mid, outward, _ = facet_frame()
+    mid, outward = facet_frame()
     meshes = []
     for sx in (-1, 1):
         li = trimesh.creation.box(extents=[LIGHT_L, LIGHT_W, LIGHT_T])
@@ -153,48 +173,75 @@ def make_lights():
 
 
 # ----------------------------------------------------------------------------
-# Clamp
+# Clamp: wall + shelf + hinge lugs (fixed), articulating arm (separate)
 # ----------------------------------------------------------------------------
 
-def make_clamp(mon_t):
-    y_bar_rear = 22.0
-    y_mon_front = y_bar_rear + WALL_T - 1.5   # wall bites 1.5mm into bar for union
-    wall_y0 = y_bar_rear - 1.5
-    wall_y1 = y_mon_front - FRONT_GAP + FRONT_GAP  # inner face
-    wall_inner = y_mon_front - FRONT_GAP
-    y_mon_back = y_mon_front + mon_t
-    arm_y0 = y_mon_back + REAR_GAP
-    arm_y1 = arm_y0 + REAR_ARM_T
-
+def make_fixed_clamp():
+    wall_inner = MON_FRONT_Y - FRONT_GAP
+    s = SHELF
     parts = []
     # front wall: bar rear face down past the top edge (rests near the bezel)
     parts.append(box(
-        CLAMP_W, wall_inner - wall_y0, BAR_HEIGHT + LIP_DROP,
-        center=(0, (wall_y0 + wall_inner) / 2, (BAR_HEIGHT - LIP_DROP) / 2),
+        CLAMP_W, wall_inner - 18.5, BAR_HEIGHT + LIP_DROP,
+        center=(0, (18.5 + wall_inner) / 2, (BAR_HEIGHT - LIP_DROP) / 2),
     ))
-    # bridge over the monitor top
+    # shelf resting on the monitor top (sets the vertical datum)
     parts.append(box(
-        CLAMP_W, arm_y1 - wall_y0, BRIDGE_T,
-        center=(0, (wall_y0 + arm_y1) / 2, BRIDGE_T / 2),
+        s["w"], s["y1"] - s["y0"], s["z"],
+        center=(0, (s["y0"] + s["y1"]) / 2, s["z"] / 2),
     ))
-    # rear arm ("wing") hanging down the back
-    parts.append(box(
-        CLAMP_W, REAR_ARM_T, REAR_DROP + BRIDGE_T,
-        center=(0, (arm_y0 + arm_y1) / 2, (BRIDGE_T - REAR_DROP) / 2),
-    ))
+    # hinge lugs: disc around the pin + web down to the shelf
+    lug_poly = sg.Point(HINGE_Y, HINGE_Z).buffer(LUG_R, quad_segs=FN // 4)
+    lug_poly = lug_poly.union(sg.box(26.0, 0.0, HINGE_Y + 2.0, HINGE_Z))
+    for sx in (1, -1):
+        x0, x1 = sorted((sx * LUG_X0, sx * LUG_X1))
+        parts.append(extrude_yz(lug_poly, x0, x1))
     clamp = union(*parts)
 
-    # felt-pad recesses on both gripping faces
-    front_pad = box(
-        CLAMP_W - 20, PAD_RECESS * 2, 5.0,
+    cutters = []
+    # swing clearance notch in the shelf top, under the arm boss
+    cutters.append(box(46.0, 14.0, 2.2, center=(0, 30.0, s["z"] - 0.4)))
+    # pin bore through the lugs (1.75 mm filament, light press fit)
+    cutters.append(cylinder_x(PIN_R_LUG, -36.0, 36.0, HINGE_Y, HINGE_Z))
+    # felt-pad recess on the front lip's inner face
+    cutters.append(box(
+        CLAMP_W - 20, PAD_RECESS * 2, 4.0,
         center=(0, wall_inner, -(LIP_DROP / 2 + 0.5)),
+    ))
+    return difference(clamp, *cutters)
+
+
+def make_arm():
+    """Articulating rear arm in LOCAL coordinates: hinge axis = X axis through
+    the origin, paddle hanging straight down (-Z), contact face at
+    y = -ARM_FACE (tangent to the round boss)."""
+    boss = extrude_yz(
+        sg.Point(0, 0).buffer(ARM_FACE, quad_segs=FN // 2), -ARM_W2, ARM_W2)
+    blade = box(
+        2 * ARM_W2, ARM_T, ARM_LEN,
+        center=(0, -ARM_FACE + ARM_T / 2, -ARM_LEN / 2),
     )
-    rear_pad = box(
-        CLAMP_W - 20, PAD_RECESS * 2, 10.0,
-        center=(0, arm_y0, -(REAR_DROP - 8.0)),
-    )
-    clamp = difference(clamp, front_pad, rear_pad)
-    return clamp, y_mon_front
+    # rounded tip
+    tip = cylinder_x(ARM_T / 2, -ARM_W2, ARM_W2,
+                     -ARM_FACE + ARM_T / 2, -ARM_LEN)
+    arm = union(boss, blade, tip)
+    return difference(arm, cylinder_x(PIN_R_ARM, -ARM_W2 - 1, ARM_W2 + 1, 0, 0))
+
+
+def arm_angle(mon_t):
+    """Resting rotation of the arm (about +X, from hanging straight down) when
+    its face lies on the back top edge of a monitor mon_t thick."""
+    yc = MON_FRONT_Y + mon_t
+    dy = yc - HINGE_Y
+    d = math.hypot(dy, HINGE_Z)
+    return math.atan2(dy, HINGE_Z) + math.asin(ARM_FACE / d)
+
+
+def place_arm(arm, mon_t):
+    m = arm.copy()
+    m.apply_transform(rotation_matrix(arm_angle(mon_t), [1, 0, 0]))
+    m.apply_translation([0, HINGE_Y, HINGE_Z])
+    return m
 
 
 # ----------------------------------------------------------------------------
@@ -239,10 +286,21 @@ def orient_for_print(mesh, stand_on="min_x"):
         m.apply_transform(rotation_matrix(math.radians(-90), [0, 1, 0]))
     else:
         m.apply_transform(rotation_matrix(math.radians(90), [0, 1, 0]))
-    lo = m.bounds[0]
-    m.apply_translation([-(m.bounds[0][0] + m.bounds[1][0]) / 2,
-                         -(m.bounds[0][1] + m.bounds[1][1]) / 2,
-                         -lo[2]])
+    return drop_to_bed(m)
+
+
+def orient_arm_for_print(arm):
+    """Lie the arm contact-face-down: the flat face and the boss tangent make
+    one plane, so it prints flat with zero overhangs (pin bore is a horizontal
+    tunnel; ream with a 2 mm bit or the pin itself)."""
+    m = arm.copy()
+    m.apply_transform(rotation_matrix(math.radians(90), [1, 0, 0]))
+    return drop_to_bed(m)
+
+
+def drop_to_bed(m):
+    lo, hi = m.bounds
+    m.apply_translation([-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]])
     return m
 
 
@@ -252,42 +310,50 @@ def orient_for_print(mesh, stand_on="min_x"):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--monitor-thickness", type=float, default=24.0,
-                    help="thickness of the monitor at its top edge, mm "
-                         "(measure yours; Halo 2 range is ~4-60)")
+    ap.add_argument("--preview-thickness", "--monitor-thickness",
+                    dest="preview_thickness", type=float, default=24.0,
+                    help="monitor thickness used ONLY to pose the arm in the "
+                         "assembled preview; the printed parts fit ~10-60 mm")
     ap.add_argument("--out", default="output")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
     print(f"Building bar ({BAR_LEN} x {BAR_DEPTH} x {BAR_HEIGHT} mm)...")
     bar = make_bar()
-    print(f"Building clamp (monitor thickness {args.monitor_thickness} mm)...")
-    clamp, y_mon_front = make_clamp(args.monitor_thickness)
-    assembled = union(bar, clamp)
+    print("Building fixed clamp (wall + shelf + hinge lugs)...")
+    fixed = union(bar, make_fixed_clamp())
+    print("Building articulating arm...")
+    arm = make_arm()
+
+    assembled = union(fixed, place_arm(arm, args.preview_thickness))
 
     print("Splitting into printable segments...")
-    center, left, right = split_for_print(assembled)
+    center, left, right = split_for_print(fixed)
 
     exports = {
         "lightbar_assembled.stl": assembled,
+        "lightbar_fixed.stl": fixed,
+        "arm.stl": arm,
         "lights.stl": make_lights(),
         "print_center.stl": orient_for_print(center, "min_x"),
         "print_left.stl": orient_for_print(left, "min_x"),
         "print_right.stl": orient_for_print(right, "max_x"),
+        "print_arm.stl": orient_arm_for_print(arm),
     }
     for name, m in exports.items():
         path = os.path.join(args.out, name)
         m.export(path)
-        b = m.bounds
-        size = b[1] - b[0]
+        lo, hi = m.bounds
+        size = hi - lo
         print(f"  {name:26s} {size[0]:6.1f} x {size[1]:6.1f} x {size[2]:6.1f} mm"
               f"  ({len(m.faces)} tris, watertight={m.is_watertight})")
 
     meta = dict(
-        monitor_thickness=args.monitor_thickness,
-        monitor_front_y=y_mon_front,
-        bar_len=BAR_LEN, bar_depth=BAR_DEPTH, bar_height=BAR_HEIGHT,
-        tilt_deg=TILT_DEG,
+        preview_thickness=args.preview_thickness,
+        arm_angle_deg=round(math.degrees(arm_angle(args.preview_thickness)), 1),
+        hinge=(HINGE_Y, HINGE_Z), arm_face=ARM_FACE, arm_len=ARM_LEN,
+        fit_range_mm=(10, 60), bar_len=BAR_LEN, tilt_deg=TILT_DEG,
+        pin="1.75 mm filament, 72 mm long",
     )
     print("meta:", meta)
 

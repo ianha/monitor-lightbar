@@ -5,13 +5,19 @@ STL geometry embedded as base64)."""
 import base64
 import json
 
-MON_T = 24.0        # monitor thickness used for the generated clamp
-MON_FRONT_Y = 26.0  # monitor front face y (from lightbar.py meta)
+MON_FRONT_Y = 26.0  # monitor front face y (from lightbar.py)
+HINGE_Y, HINGE_Z = 32.0, 14.0
+ARM_FACE = 8.0
 
-with open("output/lightbar_assembled.stl", "rb") as f:
-    bar_b64 = base64.b64encode(f.read()).decode()
-with open("output/lights.stl", "rb") as f:
-    lights_b64 = base64.b64encode(f.read()).decode()
+
+def b64(path):
+    with open(path, "rb") as f:
+        return base64.b64encode(f.read()).decode()
+
+
+fixed_b64 = b64("output/lightbar_fixed.stl")
+arm_b64 = b64("output/arm.stl")
+lights_b64 = b64("output/lights.stl")
 
 html = """<!DOCTYPE html>
 <html lang="en">
@@ -27,7 +33,7 @@ html = """<!DOCTYPE html>
   .panel { position: fixed; top: 16px; left: 16px; z-index: 2;
     background: rgba(20,22,26,.82); backdrop-filter: blur(10px);
     border: 1px solid rgba(255,255,255,.09); border-radius: 12px;
-    padding: 14px 16px; color: #e8eaed; max-width: 300px; }
+    padding: 14px 16px; color: #e8eaed; max-width: 310px; }
   .panel h1 { font-size: 14px; margin: 0 0 2px; font-weight: 600; }
   .panel p  { font-size: 11.5px; margin: 6px 0 0; color: #9aa0a6; line-height: 1.45; }
   .btns { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -36,6 +42,8 @@ html = """<!DOCTYPE html>
     padding: 5px 10px; cursor: pointer; }
   button:hover { background: rgba(255,255,255,.14); }
   button.on { background: #2b5cad; border-color: #3d74cf; }
+  .thick { margin-top: 12px; font-size: 11.5px; color: #c7cbd1; }
+  .thick input { width: 100%; margin-top: 4px; accent-color: #3d74cf; }
   .hint { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
     color: #6b7178; font-size: 11px; z-index: 2; }
 </style>
@@ -50,8 +58,13 @@ html = """<!DOCTYPE html>
 <div class="panel">
   <h1>Monitor Light Bar</h1>
   <p>BenQ Halo 2&ndash;style bar (no backlight) holding two MCGOR 10&Prime;
-     magnetic lights in a 20&deg; forward-tilted channel.
-     Bar 530 &times; 52 &times; 36&nbsp;mm &middot; clamp fits a __MON_T__&nbsp;mm-thick monitor.</p>
+     magnetic lights in a 20&deg; forward-tilted channel. A flat rear arm
+     articulates on a filament-pin hinge and rests on the monitor's back
+     edge &mdash; one print fits monitors ~10&ndash;60&nbsp;mm thick.</p>
+  <div class="thick">
+    Monitor thickness: <b id="tVal">24</b> mm
+    <input id="tRange" type="range" min="10" max="60" step="0.5" value="24">
+  </div>
   <div class="btns">
     <button id="bMon" class="on">Monitor</button>
     <button id="bLights" class="on">MCGOR lights</button>
@@ -73,9 +86,11 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 
-const BAR_B64 = "__BAR_B64__";
+const FIXED_B64 = "__FIXED_B64__";
+const ARM_B64 = "__ARM_B64__";
 const LIGHTS_B64 = "__LIGHTS_B64__";
-const MON_T = __MON_T__, MON_FRONT_Y = __MON_FRONT_Y__;
+const MON_FRONT_Y = __MON_FRONT_Y__;
+const HINGE_Y = __HINGE_Y__, HINGE_Z = __HINGE_Z__, ARM_FACE = __ARM_FACE__;
 
 function b64ToBuf(b64) {
   const s = atob(b64), buf = new ArrayBuffer(s.length), v = new Uint8Array(buf);
@@ -102,28 +117,36 @@ controls.enableDamping = true;
 
 // ---- model space: X along bar, Y toward monitor back, Z up (monitor top = 0)
 const loader = new STLLoader();
+function stlMesh(b64, mat) {
+  const g = loader.parse(b64ToBuf(b64));
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, mat);
+  m.castShadow = m.receiveShadow = true;
+  return m;
+}
 
-const barGeo = loader.parse(b64ToBuf(BAR_B64));
-barGeo.computeVertexNormals();
-const bar = new THREE.Mesh(barGeo, new THREE.MeshStandardMaterial({
+const fixed = stlMesh(FIXED_B64, new THREE.MeshStandardMaterial({
   color: 0x8f9499, metalness: 0.75, roughness: 0.38 }));
-bar.castShadow = bar.receiveShadow = true;
-scene.add(bar);
+scene.add(fixed);
 
-const lightsGeo = loader.parse(b64ToBuf(LIGHTS_B64));
-lightsGeo.computeVertexNormals();
-const mcgor = new THREE.Mesh(lightsGeo, new THREE.MeshStandardMaterial({
+const arm = stlMesh(ARM_B64, new THREE.MeshStandardMaterial({
+  color: 0x6b7075, metalness: 0.7, roughness: 0.45 }));
+arm.position.set(0, HINGE_Y, HINGE_Z);
+scene.add(arm);
+
+const mcgor = stlMesh(LIGHTS_B64, new THREE.MeshStandardMaterial({
   color: 0xf4f1e8, emissive: 0xfff3d6, emissiveIntensity: 0.9,
   metalness: 0.1, roughness: 0.6 }));
 scene.add(mcgor);
 
-// ---- ghost monitor
+// ---- ghost monitor (rebuilt when thickness changes)
+const MON_W = 620, MON_H = 360;
 const monGroup = new THREE.Group();
 const monMat = new THREE.MeshStandardMaterial({ color: 0x23262c,
   transparent: true, opacity: 0.55, roughness: 0.7, metalness: 0.2 });
-const MON_W = 620, MON_H = 360;
-const body = new THREE.Mesh(new THREE.BoxGeometry(MON_W, MON_T, MON_H), monMat);
-body.position.set(0, MON_FRONT_Y + MON_T/2, -MON_H/2);
+const standMat = new THREE.MeshStandardMaterial({ color: 0x2a2d33,
+  transparent: true, opacity: 0.55 });
+const body = new THREE.Mesh(new THREE.BoxGeometry(MON_W, 24, MON_H), monMat);
 monGroup.add(body);
 const screen = new THREE.Mesh(new THREE.PlaneGeometry(MON_W - 14, MON_H - 16),
   new THREE.MeshStandardMaterial({ color: 0x0e2438, roughness: 0.25,
@@ -133,16 +156,28 @@ screen.rotation.x = Math.PI / 2;
 screen.rotation.y = Math.PI;
 screen.position.set(0, MON_FRONT_Y - 0.6, -MON_H/2 - 4);
 monGroup.add(screen);
-const post = new THREE.Mesh(new THREE.BoxGeometry(60, 22, 160),
-  new THREE.MeshStandardMaterial({ color: 0x2a2d33, transparent: true, opacity: 0.55 }));
-post.position.set(0, MON_FRONT_Y + MON_T + 12, -MON_H + 60);
+const post = new THREE.Mesh(new THREE.BoxGeometry(60, 22, 160), standMat);
 monGroup.add(post);
-const foot = new THREE.Mesh(new THREE.CylinderGeometry(90, 100, 8, 40),
-  new THREE.MeshStandardMaterial({ color: 0x2a2d33, transparent: true, opacity: 0.55 }));
+const foot = new THREE.Mesh(new THREE.CylinderGeometry(90, 100, 8, 40), standMat);
 foot.rotation.x = Math.PI / 2;
-foot.position.set(0, MON_FRONT_Y + 40, -MON_H - 26);
-monGroup.add(foot);
 scene.add(monGroup);
+monGroup.add(foot);
+
+function setThickness(T) {
+  document.getElementById('tVal').textContent = T;
+  document.getElementById('tRange').value = T;
+  body.geometry.dispose();
+  body.geometry = new THREE.BoxGeometry(MON_W, T, MON_H);
+  body.position.set(0, MON_FRONT_Y + T/2, -MON_H/2);
+  post.position.set(0, MON_FRONT_Y + T + 12, -MON_H + 60);
+  foot.position.set(0, MON_FRONT_Y + T + 16, -MON_H - 26);
+  // rest the hinged arm's face on the monitor's back top edge
+  const dy = (MON_FRONT_Y + T) - HINGE_Y;
+  const d = Math.hypot(dy, HINGE_Z);
+  arm.rotation.x = Math.atan2(dy, HINGE_Z) + Math.asin(ARM_FACE / d);
+}
+setThickness(24);
+document.getElementById('tRange').oninput = e => setThickness(+e.target.value);
 
 // ---- desk
 const DESK_Z = -MON_H - 30;
@@ -172,7 +207,6 @@ const glow = new THREE.SpotLight(0xffe3b0, 900000, 1400,
   THREE.MathUtils.degToRad(52), 0.55, 1.6);
 glow.position.set(0, -12, 8);
 glow.target.position.set(0, -160, DESK_Z);
-glow.castShadow = false;
 scene.add(glow, glow.target);
 
 // ---- UI
@@ -190,7 +224,7 @@ const views = {
   front:   { pos: [0, -900, 60],  tgt: [0, 20, -80] },
   side:    { pos: [-700, 30, 20], tgt: [0, 30, -20] },
   back:    { pos: [120, 900, 180], tgt: [0, 30, -60] },
-  clamp:   { pos: [-260, -180, 160], tgt: [0, 30, 0] },
+  clamp:   { pos: [-180, 210, 220], tgt: [0, 60, 0] },
   channel: { pos: [-160, -260, -160], tgt: [0, -6, 8] },
 };
 document.querySelectorAll('[data-view]').forEach(el => {
@@ -213,17 +247,20 @@ addEventListener('resize', () => {
 });
 
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
-window.viewer = { camera, controls, scene };
+window.viewer = { camera, controls, scene, setThickness, arm };
 </script>
 </body>
 </html>
 """
 
 html = (html
-        .replace("__BAR_B64__", bar_b64)
+        .replace("__FIXED_B64__", fixed_b64)
+        .replace("__ARM_B64__", arm_b64)
         .replace("__LIGHTS_B64__", lights_b64)
-        .replace("__MON_T__", json.dumps(MON_T))
-        .replace("__MON_FRONT_Y__", json.dumps(MON_FRONT_Y)))
+        .replace("__MON_FRONT_Y__", json.dumps(MON_FRONT_Y))
+        .replace("__HINGE_Y__", json.dumps(HINGE_Y))
+        .replace("__HINGE_Z__", json.dumps(HINGE_Z))
+        .replace("__ARM_FACE__", json.dumps(ARM_FACE)))
 
 with open("lightbar_viewer.html", "w") as f:
     f.write(html)
